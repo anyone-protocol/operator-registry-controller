@@ -11,3 +11,9 @@ export function ECPointCompress(x: Uint8Array, y: Uint8Array) {
 
   return out
 }
+
+export function stripUncompressedPointPrefix(publicKeyHex: string) {
+  return publicKeyHex.length === 130 && publicKeyHex.startsWith('04')
+    ? publicKeyHex.slice(2)
+    : publicKeyHex
+}

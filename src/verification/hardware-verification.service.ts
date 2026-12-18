@@ -16,7 +16,10 @@ import os from 'os'
 import { sep } from 'path'
 
 import relayUpAbi from './interfaces/relay-up-abi'
-import { ECPointCompress } from '../util/ec-point-compress'
+import {
+  ECPointCompress,
+  stripUncompressedPointPrefix
+} from '../util/ec-point-compress'
 import { isFingerprintValid } from '../util/fingerprint'
 import { isHexStringValid } from '../util/hex-string'
 import { VerifiedHardware } from './schemas/verified-hardware'
@@ -298,18 +301,6 @@ export class HardwareVerificationService implements OnApplicationBootstrap {
 
       return { valid: false }
     }
-    // const existingVerifiedHardwareByNftId = await this
-    //   .verifiedHardwareModel
-    //   .exists({ nftId: parsedNftId })
-    //   .exec()
-    // if (existingVerifiedHardwareByNftId) {
-    //   this.logger.log(
-    //     `Relay [${fingerprint}] tried to verify with `
-    //       + `NFT ID [${parsedNftId}], but it was already verified`
-    //   )
-
-    //   return { valid: false }
-    // }
 
     // NB: Skip relay sale data checks for now
     // const relaySaleData = await this
@@ -435,15 +426,27 @@ export class HardwareVerificationService implements OnApplicationBootstrap {
     return { valid: true }
   }
 
-  public async getVerifiedHardwareByAtecSerial(atecSerial: string) {
-    const verifiedHardware = await this.verifiedHardwareModel.findOne({
-      atecSerial: atecSerial.toLowerCase()
-    })
-    if (!verifiedHardware) {
-      return null
+  public async getFingerprintsBoundToHardware(
+    atecSerial: string,
+    nftId?: string
+  ): Promise<string[]> {
+    let filter: { atecSerial: string } | { nftId: number }
+    if (nftId && nftId !== '0') {
+      const parsedNftId = Number.parseInt(nftId)
+      if (!Number.isInteger(parsedNftId)) {
+        return []
+      }
+      filter = { nftId: parsedNftId }
+    } else {
+      filter = { atecSerial }
     }
 
-    return verifiedHardware
+    const bindings = await this.verifiedHardwareModel
+      .find(filter, { fingerprint: 1 })
+      .collation({ locale: 'en', strength: 2 })
+      .exec()
+
+    return [...new Set(bindings.map(({ fingerprint }) => fingerprint))]
   }
 
   public async isHardwareProofValid({
@@ -479,7 +482,7 @@ export class HardwareVerificationService implements OnApplicationBootstrap {
         await this.verifiedHardwareModel.create({
           verified_at: Date.now(),
           deviceSerial,
-          atecSerial,
+          atecSerial: atecSerial?.toLowerCase(),
           fingerprint,
           address,
           publicKey,
@@ -518,7 +521,7 @@ export class HardwareVerificationService implements OnApplicationBootstrap {
       // }
 
       // Case 3: User submit a device serial proof for a known device
-      const knownDevice = await this.knownDeviceModel.exists({
+      const knownDevice = await this.knownDeviceModel.findOne({
         uniqueId: atecSerial.toLowerCase()
       })
       if (!knownDevice) {
@@ -534,6 +537,9 @@ export class HardwareVerificationService implements OnApplicationBootstrap {
         `Relay [${fingerprint}] is a known device with ` +
           `ATEC Serial (Unique ID) [${atecSerial}]`
       )
+      const knownDevicePublicKey = stripUncompressedPointPrefix(
+        knownDevice.pubKeyHex
+      )
       const verifyRelaySerialProofResult = await this.verifyRelaySerialProof(
         hardware_info.id,
         0, // NFT ID is not used in this case and should be 0
@@ -541,7 +547,7 @@ export class HardwareVerificationService implements OnApplicationBootstrap {
         atecSerial,
         fingerprint,
         address,
-        publicKey,
+        knownDevicePublicKey,
         signature
       )
 
@@ -549,10 +555,10 @@ export class HardwareVerificationService implements OnApplicationBootstrap {
         await this.verifiedHardwareModel.create({
           verified_at: Date.now(),
           deviceSerial,
-          atecSerial,
+          atecSerial: atecSerial.toLowerCase(),
           fingerprint,
           address,
-          publicKey,
+          publicKey: knownDevicePublicKey,
           signature,
           nftId: 0
         })

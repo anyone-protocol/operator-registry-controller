@@ -81,6 +81,7 @@ describe('HardwareVerificationService', () => {
             new: jest.fn(),
             constructor: jest.fn(),
             find: jest.fn(),
+            findOne: jest.fn(),
             create: jest.fn(),
             exec: jest.fn(),
             insertMany: jest.fn()
@@ -124,6 +125,9 @@ describe('HardwareVerificationService', () => {
       module.get<Model<HardwareVerificationFailure>>(
         getModelToken(HardwareVerificationFailure.name)
       )
+    mockKnownDeviceModel = module.get<Model<KnownDevice>>(
+      getModelToken(KnownDevice.name)
+    )
     mockVaultService = module.get<VaultService>(VaultService)
     service = module.get<HardwareVerificationService>(
       HardwareVerificationService
@@ -247,6 +251,126 @@ describe('HardwareVerificationService', () => {
       )
 
       expect(result).toBe(true)
+    })
+  })
+
+  describe('Hardware bindings', () => {
+    const mockBindings = (fingerprints: string[]) => {
+      const exec = jest
+        .fn()
+        .mockResolvedValue(fingerprints.map((fingerprint) => ({ fingerprint })))
+      const collation = jest.fn().mockReturnValue({ exec })
+      mockVerifiedHardwareModel.find = jest
+        .fn()
+        .mockReturnValue({ collation }) as any
+
+      return { collation }
+    }
+
+    it('finds serial path bindings by ATEC serial in any case', async () => {
+      const { collation } = mockBindings([
+        'A'.repeat(40),
+        'B'.repeat(40),
+        'A'.repeat(40)
+      ])
+
+      const result = await service.getFingerprintsBoundToHardware(
+        '0123ABCDEF01234567',
+        '0'
+      )
+
+      expect(mockVerifiedHardwareModel.find).toHaveBeenCalledWith(
+        { atecSerial: '0123ABCDEF01234567' },
+        { fingerprint: 1 }
+      )
+      expect(collation).toHaveBeenCalledWith({ locale: 'en', strength: 2 })
+      expect(result).toEqual(['A'.repeat(40), 'B'.repeat(40)])
+    })
+
+    it('finds NFT path bindings by NFT ID', async () => {
+      mockBindings(['C'.repeat(40)])
+
+      const result = await service.getFingerprintsBoundToHardware(
+        '0123ABCDEF01234567',
+        '42'
+      )
+
+      expect(mockVerifiedHardwareModel.find).toHaveBeenCalledWith(
+        { nftId: 42 },
+        { fingerprint: 1 }
+      )
+      expect(result).toEqual(['C'.repeat(40)])
+    })
+  })
+
+  describe('Serial proofs against the known device key', () => {
+    const deviceSerial = 'c2eeef8a42a50073'
+    const atecSerial = '01237da6e721dcce01'
+    const fingerprint = '89A5EF566C85E88391886220F7439DEDD967EF62'
+    const address = '0x6d454e61876334ee2ca473e3b4b66777c931886e'
+    const publicKey =
+      '8ac7f77ca08a2402424608694e76cf9a126351cf62b27204c96b0d5d71887634240bf6a034d08c54dd7ea66c46cec9b97bf9861931bd3e69c2eac899551a66cb'
+    const otherPublicKey =
+      'ce657c7de5b21c917740e17998c745369c37efbee88efd78cd606f3a6248d9aa8e651b31c976e2a392018a27a23cd6545e962ff9307453db2dedac37f0e1e03f'
+    const signature =
+      'f9fd49a43376f7dae87c2c95f14553feec317e93967db97bdcf7b5232616d551167555f90173bf6178f7e8a2aa71834932dbcdff26f0ae26b88c00cb0d09f174'
+
+    const relay = (postedPublicKey: string) =>
+      ({
+        fingerprint,
+        any1_address: address,
+        hardware_info: {
+          id: 'relay',
+          nftid: '0',
+          serNums: [
+            { type: 'DEVICE', number: deviceSerial },
+            { type: 'ATEC', number: atecSerial.toUpperCase() }
+          ],
+          pubKeys: [{ type: 'DEVICE', number: postedPublicKey }],
+          certs: [{ type: 'DEVICE', signature }]
+        }
+      }) as any
+    const mockKnownDevice = (pubKeyHex: string | null) => {
+      mockKnownDeviceModel.findOne = jest
+        .fn()
+        .mockResolvedValue(pubKeyHex ? { pubKeyHex } : null) as any
+    }
+
+    it('accepts a signature from the known device key whatever key the relay posts', async () => {
+      mockKnownDevice(publicKey)
+
+      expect(await service.isHardwareProofValid(relay('UNKNOWN'))).toBe(true)
+      expect(mockKnownDeviceModel.findOne).toHaveBeenCalledWith({
+        uniqueId: atecSerial
+      })
+      expect(mockVerifiedHardwareModel.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          atecSerial,
+          fingerprint,
+          publicKey,
+          nftId: 0
+        })
+      )
+    })
+
+    it('accepts a known device key with an uncompressed point prefix', async () => {
+      mockKnownDevice(`04${publicKey}`)
+
+      expect(await service.isHardwareProofValid(relay(publicKey))).toBe(true)
+    })
+
+    it('rejects a signature from the posted key when it is not the known device key', async () => {
+      mockKnownDevice(otherPublicKey)
+
+      expect(await service.isHardwareProofValid(relay(publicKey))).toBe(false)
+      expect(mockVerifiedHardwareModel.create).not.toHaveBeenCalled()
+    })
+
+    it('rejects an ATEC serial that is not a known device', async () => {
+      mockKnownDevice(null)
+
+      expect(await service.isHardwareProofValid(relay(publicKey))).toBe(false)
+      expect(mockVerifiedHardwareModel.create).not.toHaveBeenCalled()
     })
   })
 })

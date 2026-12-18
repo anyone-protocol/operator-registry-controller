@@ -2,7 +2,11 @@ import { VerificationService } from './verification.service'
 
 const fingerprint = (character: string) => character.repeat(40)
 
-const hardwareRelay = (relayFingerprint: string, serNums: unknown) => ({
+const hardwareRelay = (
+  relayFingerprint: string,
+  serNums: unknown,
+  nftid = '0'
+) => ({
   fingerprint: relayFingerprint,
   any1_address: '0x0000000000000000000000000000000000000001',
   hardware_info: {
@@ -11,7 +15,7 @@ const hardwareRelay = (relayFingerprint: string, serNums: unknown) => ({
     format: 'format',
     wallet: 'wallet',
     fingerprint: relayFingerprint,
-    nftid: '0',
+    nftid,
     build: 'build',
     flags: 'flags',
     serNums,
@@ -22,16 +26,13 @@ const hardwareRelay = (relayFingerprint: string, serNums: unknown) => ({
 
 describe('VerificationService hardware checks', () => {
   let hardwareVerificationService: {
-    getVerifiedHardwareByAtecSerial: jest.Mock
+    getFingerprintsBoundToHardware: jest.Mock
     isHardwareProofValid: jest.Mock
   }
 
   beforeEach(() => {
     hardwareVerificationService = {
-      getVerifiedHardwareByAtecSerial: jest.fn(async (atecSerial: string) => {
-        atecSerial.toLowerCase()
-        return null
-      }),
+      getFingerprintsBoundToHardware: jest.fn(async () => []),
       isHardwareProofValid: jest.fn(async (relay: { fingerprint: string }) => {
         if (relay.fingerprint === fingerprint('B')) {
           throw new Error('hardware check error')
@@ -41,7 +42,11 @@ describe('VerificationService hardware checks', () => {
     }
   })
 
-  const checkRelays = (relays: object[], verified: string[] = []) => {
+  const checkRelays = (
+    relays: object[],
+    verified: string[] = [],
+    claimable: string[] = []
+  ) => {
     const service = new VerificationService(
       { get: () => 'false' } as any,
       {} as any,
@@ -55,7 +60,7 @@ describe('VerificationService hardware checks', () => {
     )
 
     return (service as any).getRelaysToAddAsClaimable(
-      [],
+      claimable,
       verified,
       {},
       relays.map(({ fingerprint }: { fingerprint: string }) => fingerprint)
@@ -79,7 +84,7 @@ describe('VerificationService hardware checks', () => {
       relaysToAddAsClaimable.map(({ relay }) => relay.fingerprint)
     ).toEqual([fingerprint('C')])
     expect(
-      hardwareVerificationService.getVerifiedHardwareByAtecSerial
+      hardwareVerificationService.getFingerprintsBoundToHardware
     ).toHaveBeenCalledTimes(1)
   })
 
@@ -100,5 +105,53 @@ describe('VerificationService hardware checks', () => {
     expect(
       relaysToAddAsClaimable.map(({ relay }) => relay.fingerprint)
     ).toEqual([fingerprint('C')])
+  })
+
+  it('fails a relay whose hardware is bound to another claimable or verified relay', async () => {
+    hardwareVerificationService.getFingerprintsBoundToHardware
+      .mockResolvedValueOnce([fingerprint('1')])
+      .mockResolvedValueOnce([fingerprint('2')])
+    const { relaysToAddAsClaimable, results } = await checkRelays(
+      [
+        hardwareRelay(fingerprint('A'), [{ type: 'ATEC', number: '01' }]),
+        hardwareRelay(fingerprint('C'), [{ type: 'ATEC', number: '02' }])
+      ],
+      [fingerprint('1')],
+      [fingerprint('2')]
+    )
+
+    expect(results).toEqual([
+      { fingerprint: fingerprint('A'), result: 'HardwareProofFailed' },
+      { fingerprint: fingerprint('C'), result: 'HardwareProofFailed' }
+    ])
+    expect(relaysToAddAsClaimable).toEqual([])
+    expect(
+      hardwareVerificationService.isHardwareProofValid
+    ).not.toHaveBeenCalled()
+  })
+
+  it('releases hardware bound to a renounced relay or to the same relay', async () => {
+    hardwareVerificationService.getFingerprintsBoundToHardware
+      .mockResolvedValueOnce([fingerprint('1')])
+      .mockResolvedValueOnce([fingerprint('C')])
+    const { relaysToAddAsClaimable, results } = await checkRelays([
+      hardwareRelay(fingerprint('A'), [{ type: 'ATEC', number: '01' }]),
+      hardwareRelay(fingerprint('C'), [{ type: 'ATEC', number: '02' }])
+    ])
+
+    expect(results).toEqual([])
+    expect(
+      relaysToAddAsClaimable.map(({ relay }) => relay.fingerprint)
+    ).toEqual([fingerprint('A'), fingerprint('C')])
+  })
+
+  it('looks up bindings by NFT ID on the NFT path', async () => {
+    await checkRelays([
+      hardwareRelay(fingerprint('A'), [{ type: 'ATEC', number: '01' }], '7')
+    ])
+
+    expect(
+      hardwareVerificationService.getFingerprintsBoundToHardware
+    ).toHaveBeenCalledWith('01', '7')
   })
 })
