@@ -487,7 +487,7 @@ export class VerificationService {
             relaysToAddAsClaimable.push({ relay })
             batchToAdd++
           } else if (relay.hardware_info) {
-            const { serNums } = relay.hardware_info
+            const { serNums, nftid } = relay.hardware_info
             const atecSerial = Array.isArray(serNums)
               ? serNums.find((s) => s?.type === 'ATEC')?.number
               : undefined
@@ -502,32 +502,22 @@ export class VerificationService {
               `Checking hardware proof for relay [${relay.fingerprint}]`
             )
             try {
-              const existingVerifiedHardware = await this.hardwareVerificationService
-                .getVerifiedHardwareByAtecSerial(atecSerial)
-              if (existingVerifiedHardware) {
+              const boundFingerprints = await this.hardwareVerificationService
+                .getFingerprintsBoundToHardware(atecSerial, nftid)
+              const unrenouncedBoundFingerprint = boundFingerprints.find(
+                (boundFingerprint) =>
+                  boundFingerprint !== relay.fingerprint &&
+                  (alreadyClaimableFingerprints.includes(boundFingerprint) ||
+                    alreadyVerifiedFingerprints.includes(boundFingerprint))
+              )
+              if (unrenouncedBoundFingerprint) {
                 this.logger.log(
-                  `Relay [${relay.fingerprint}] tried to verify with ` +
-                    `ATEC Serial (Unique ID) [${atecSerial}], ` +
-                    `but it was already verified`
+                  `Relay [${relay.fingerprint}] tried to verify with hardware ` +
+                    `already bound to relay [${unrenouncedBoundFingerprint}]`
                 )
 
-                const { fingerprint: existingFingerprint } = existingVerifiedHardware
-                const isExistingFingerprintUnrenounced =
-                  alreadyClaimableFingerprints.includes(existingFingerprint) ||
-                  alreadyVerifiedFingerprints.includes(existingFingerprint)
-                if (
-                  existingFingerprint !== relay.fingerprint &&
-                  isExistingFingerprintUnrenounced
-                ) {
-                  this.logger.log(
-                    `Relay [${relay.fingerprint}] tried to verify with ` +
-                      `ATEC Serial (Unique ID) [${atecSerial}], ` +
-                      `but it was already verified with fingerprint [${existingFingerprint}]`
-                  )
-
-                  results.push({ fingerprint: relay.fingerprint, result: 'HardwareProofFailed' })
-                  continue
-                }
+                results.push({ fingerprint: relay.fingerprint, result: 'HardwareProofFailed' })
+                continue
               }
 
               let isHardwareProofValid = await this
