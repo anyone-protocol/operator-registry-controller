@@ -1,7 +1,7 @@
 variable "commit_sha" {
   type        = string
   description = "The git commit SHA to use for the runtime image tag"
-  default     = "c5190a256975fd2c3e51ae7946bf06af1953c687"
+  default     = "ab7360497c45842af806c2bb9d4de509a7ca1bdc"
 }
 
 job "operator-registry-controller-stage" {
